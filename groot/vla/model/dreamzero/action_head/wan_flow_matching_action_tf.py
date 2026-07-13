@@ -210,7 +210,13 @@ class WANPolicyHead(ActionHead):
         num_dit_steps = 8
         if os.getenv("NUM_DIT_STEPS") is not None:
             num_dit_steps = int(os.getenv("NUM_DIT_STEPS"))
-        if num_dit_steps == 5:
+        if num_dit_steps == 3:
+            # [experiment-ladder patch] latency-only mask (3 real DiT forwards of 16 scheduler steps)
+            self.dit_step_mask = [True, True, False, False, False, False, False, True, False, False, False, False, False, False, False, False]
+        elif num_dit_steps == 4:
+            # [experiment-ladder patch] paper-exact endpoint: 4 real DiT forwards (latency-only mask)
+            self.dit_step_mask = [True, True, False, False, True, False, False, False, False, True, False, False, False, False, False, False]
+        elif num_dit_steps == 5:
             self.dit_step_mask = [True, True, True, False, False, False, False, True, False, False, False, False, True, False, False, False]
         elif num_dit_steps == 6:
             self.dit_step_mask = [True, True, False, False, False, True, False, False, False, False, True, False, False, False, True, True]
@@ -1046,6 +1052,7 @@ class WANPolicyHead(ActionHead):
         if self.ip_rank == 0:
             print("videos shape", videos.shape, self.num_frames)
 
+        if os.getenv("NVTX_STAGES", "").lower() == "true": torch.cuda.nvtx.range_push("encoders")
         start_text_encoder_event.record()
 
         text_inputs = self._prepare_text_inputs(data)
@@ -1100,6 +1107,7 @@ class WANPolicyHead(ActionHead):
             )
 
         end_vae_event.record()
+        if os.getenv("NVTX_STAGES", "").lower() == "true": torch.cuda.nvtx.range_pop()
 
         noise_obs = self.generate_noise((image.shape[0], image.shape[1], self.num_frame_per_block, image.shape[3], image.shape[4]), seed=self.seed, device='cuda', dtype=torch.bfloat16)
         noise_action = self.generate_noise((image.shape[0], self.action_horizon, self.model.action_dim), seed=self.seed, device='cuda', dtype=torch.bfloat16)
@@ -1138,6 +1146,7 @@ class WANPolicyHead(ActionHead):
             [self.crossattn_cache, self.crossattn_cache_neg],
         )
 
+        if os.getenv("NVTX_STAGES", "").lower() == "true": torch.cuda.nvtx.range_push("cache_update")
         start_kv_event.record()
 
         if self.current_start_frame == 0:
@@ -1190,6 +1199,7 @@ class WANPolicyHead(ActionHead):
             )
 
         end_kv_event.record()
+        if os.getenv("NVTX_STAGES", "").lower() == "true": torch.cuda.nvtx.range_pop()
 
         noisy_input = noise_obs
         noisy_input_action = noise_action
@@ -1228,6 +1238,7 @@ class WANPolicyHead(ActionHead):
         dit_compute_steps = 0
         for index, current_timestep in enumerate(sample_scheduler.timesteps):
             start_diffusion_events[index].record()
+            if os.getenv("NVTX_STAGES", "").lower() == "true": torch.cuda.nvtx.range_push("flow_matching")
 
             # Get timesteps from respective schedulers
             action_timestep = sample_scheduler_action.timesteps[index]
@@ -1284,6 +1295,7 @@ class WANPolicyHead(ActionHead):
                 assert len(prev_predictions) > 0, "prev_predictions must be set when skipping"
                 _, flow_pred, flow_pred_cond_action = prev_predictions[-1]
 
+            if os.getenv("NVTX_STAGES", "").lower() == "true": torch.cuda.nvtx.range_pop()
             end_diffusion_events[index].record()
 
             # Video: denoising step (uses rescaled schedule if decoupled)
@@ -1361,7 +1373,9 @@ class WANPolicyHead(ActionHead):
 
         # Torch compile the modules. Skip _forward_blocks: Dynamo with fullgraph can fail on
         # shape variation (e.g. x [1,50,C] vs e [1,200,C]); the block aligns e to x at runtime.
-        if not ENABLE_TENSORRT:
+        # [experiment-ladder patch] also honor the DISABLE_TORCH_COMPILE override so the
+        # encoder compiles can be turned off to isolate the torch.compile optimization step.
+        if not ENABLE_TENSORRT and os.getenv("DISABLE_TORCH_COMPILE", "false").lower() != "true":
             print("Torch compiling the TextEncoder, ImageEncoder, and VAE modules (Wan _forward_blocks not compiled).")
 
             self.text_encoder.forward = torch.compile(

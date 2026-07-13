@@ -19,6 +19,79 @@ from groot.vla.data.schema import DatasetMetadata, EmbodimentTag
 from groot.vla.data.transform import ComposedModalityTransform
 
 
+# ============================================================================
+# [profiling hook — Phase H] env-gated, per-process; default off => no behavior change.
+# Wraps lazy_joint_forward_causal (the per-chunk chokepoint every rank hits), so all ranks
+# start/stop on the same chunk. PROFILE=torch writes chrome trace + key_averages + ops json;
+# PROFILE=nsys toggles cudaProfilerStart/Stop for `nsys --capture-range=cudaProfilerApi`.
+#   PROFILE=off|torch|nsys  PROFILE_WARMUP(5)  PROFILE_ACTIVE(3)  PROFILE_DIR(.)
+# ============================================================================
+import os as _os
+
+
+class _DZProfiler:
+    def __init__(self):
+        self.mode = _os.getenv("PROFILE", "off").lower()
+        self.warmup = int(_os.getenv("PROFILE_WARMUP", "5"))
+        self.active = int(_os.getenv("PROFILE_ACTIVE", "3"))
+        self.outdir = _os.getenv("PROFILE_DIR", ".")
+        self.rank = int(_os.getenv("RANK", "0"))
+        self.i = -1
+        self.prof = None
+        self.done = False
+
+    def _begin(self):
+        _os.makedirs(self.outdir, exist_ok=True)
+        if self.mode == "torch":
+            from torch.profiler import profile, ProfilerActivity
+            self.prof = profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA],
+                                record_shapes=True, with_stack=False)
+            self.prof.__enter__()
+        elif self.mode == "nsys":
+            torch.cuda.synchronize(); torch.cuda.profiler.start()
+        print(f"[profile] rank{self.rank} START mode={self.mode} at forward {self.i} -> {self.outdir}", flush=True)
+
+    def _end(self):
+        if self.mode == "torch" and self.prof is not None:
+            torch.cuda.synchronize()
+            self.prof.__exit__(None, None, None)
+            self.prof.export_chrome_trace(_os.path.join(self.outdir, f"trace_rank{self.rank}.json"))
+            ka = self.prof.key_averages()
+            with open(_os.path.join(self.outdir, f"keyavg_rank{self.rank}.txt"), "w") as f:
+                f.write(ka.table(sort_by="self_cuda_time_total", row_limit=50))
+            import json as _json
+            # torch 2.8: CUDA device time is self_device_time_total (self_cuda_time_total is absent/0)
+            rows = [dict(op=e.key,
+                         cuda_us=float(getattr(e, "self_device_time_total", 0.0) or getattr(e, "self_cuda_time_total", 0.0)),
+                         cpu_us=float(getattr(e, "self_cpu_time_total", 0.0)), count=int(e.count))
+                    for e in ka]
+            _json.dump(rows, open(_os.path.join(self.outdir, f"ops_rank{self.rank}.json"), "w"))
+        elif self.mode == "nsys":
+            torch.cuda.synchronize(); torch.cuda.profiler.stop()
+        print(f"[profile] rank{self.rank} STOP at forward {self.i}", flush=True)
+        self.done = True
+
+    def before(self):
+        if self.mode == "off" or self.done:
+            return
+        self.i += 1
+        if self.i == self.warmup:
+            self._begin()
+        if self.warmup <= self.i < self.warmup + self.active:
+            torch.cuda.nvtx.range_push(f"chunk{self.i}")
+
+    def after(self):
+        if self.mode == "off" or self.done:
+            return
+        if self.warmup <= self.i < self.warmup + self.active:
+            torch.cuda.nvtx.range_pop()
+        if self.i == self.warmup + self.active - 1:
+            self._end()
+
+
+_DZPROF = _DZProfiler()
+
+
 class ModelManager:
     """
     Manages model loading/offloading to handle memory efficiently when using multiple models.
@@ -677,7 +750,7 @@ class GrootSimPolicy(BaseGrootSimPolicy):
         return batch, video_pred
 
     def lazy_joint_forward_causal(self, batch, video=None, latent_video=None, state=None, video_only=False, **kwargs):
-        
+        _DZPROF.before()
         transform_start_time = time.perf_counter()
 
         # Save original observation before any modification (for relative action conversion)
@@ -742,6 +815,7 @@ class GrootSimPolicy(BaseGrootSimPolicy):
                   f"Model: {model_time:.3f} seconds, "
                   f"Untransform: {untransform_time:.3f} seconds")
 
+        _DZPROF.after()
         return batch, video_pred
     
     def lazy_joint_forward_causal_gt_cond(self, batch, video=None, latent_video=None, state=None, **kwargs):

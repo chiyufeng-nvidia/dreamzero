@@ -50,6 +50,12 @@ if ENABLE_TENSORRT:
 else:
     DISABLE_TORCH_COMPILE = False
     FLASH_ATTN_COMPATIBILITY_MODE = False
+# [experiment-ladder patch] Explicit override to isolate the torch.compile optimization
+# step in the benchmark ladder. Does NOT alter attention/compatibility mode. When the
+# DISABLE_TORCH_COMPILE env var is unset, original behavior is preserved exactly.
+_DTC_OVERRIDE = os.getenv("DISABLE_TORCH_COMPILE")
+if _DTC_OVERRIDE is not None:
+    DISABLE_TORCH_COMPILE = _DTC_OVERRIDE.lower() == "true"
 def flash_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, num_heads: int, compatibility_mode=False):
     # Use PyTorch SDPA on pre-Ampere GPUs or when compatibility_mode (FlashAttention requires Ampere or newer)
     if compatibility_mode or not _gpu_supports_flash_attention():

@@ -1403,6 +1403,16 @@ class CausalWanModel(ModelMixin, ConfigMixin):
             for _ in range(num_layers)
         ])
 
+        # [experiment-ladder] optionally torch.compile the heavy DiT blocks to fuse the elementwise/norm
+        # tail (norm1/2/3 + modulation mul/add + gate + GELU) — the paper's claimed torch.compile win,
+        # which the released code skips ("_forward_blocks not compiled"). dynamic=True lets Dynamo treat
+        # the AR chunk's variable seqlen + current_start_frame as symbolic so it does not recompile per chunk.
+        if os.getenv("COMPILE_DIT_BLOCKS", "false").lower() == "true":
+            _cmode = os.getenv("COMPILE_DIT_MODE", "default")
+            for _b in self.blocks:
+                _b.forward = torch.compile(_b.forward, dynamic=True, mode=_cmode)
+            print(f"[experiment] torch.compile on {num_layers} DiT blocks (dynamic=True, mode={_cmode})", flush=True)
+
         # head
         self.head = CausalHead(dim, out_dim, patch_size, eps)
 
@@ -1767,7 +1777,7 @@ class CausalWanModel(ModelMixin, ConfigMixin):
 
         # time embeddings: expand to exactly seq_len so e matches x (5B: frame_seqlen=50, 1 frame -> 50 tokens)
         if F <= seq_len:
-            repeat = (seq_len + F - 1) // F
+            repeat = int((seq_len + F - 1) // F)
             timestep = timestep.repeat_interleave(repeat, dim=1)[:, :seq_len]
         else:
             indices = torch.linspace(0, F - 1, seq_len, device=timestep.device, dtype=torch.long)
@@ -1962,7 +1972,7 @@ class CausalWanModel(ModelMixin, ConfigMixin):
 
         # embeddings
         x = self.patch_embedding(x)
-        grid_size = torch.tensor(x.shape[2:], dtype=torch.long)
+        grid_size = torch.tensor(x.shape[2:], dtype=torch.long, device=x.device)
 
         freqs = self._create_freqs(
             grid_size=grid_size,
@@ -2041,7 +2051,7 @@ class CausalWanModel(ModelMixin, ConfigMixin):
         # embeddings
         x = self.patch_embedding(x)
 
-        grid_size = torch.tensor(x.shape[2:], dtype=torch.long)
+        grid_size = torch.tensor(x.shape[2:], dtype=torch.long, device=x.device)
         freqs = self._create_freqs(
             grid_size=grid_size,
             start_frame=0,
