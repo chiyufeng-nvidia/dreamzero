@@ -6,7 +6,7 @@ Adapted from https://github.com/robo-arena/roboarena/
 
 import logging
 import time
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 
 import websockets.sync.client
 from typing_extensions import override
@@ -28,37 +28,49 @@ class WebsocketClientPolicy(BasePolicy):
     See WebsocketPolicyServer for a corresponding server implementation.
     """
 
-    def __init__(self, host: str = "0.0.0.0", port: int = 8000) -> None:
+    def __init__(
+        self,
+        host: str = "0.0.0.0",
+        port: int = 8000,
+        *,
+        ping_interval: Optional[float] = PING_INTERVAL_SECS,
+        ping_timeout: Optional[float] = PING_TIMEOUT_SECS,
+    ) -> None:
+        """Connect to a policy server.
+
+        Set both ``ping_interval`` and ``ping_timeout`` to ``None`` to disable
+        WebSocket protocol-level keepalive for profiler-controlled runs. The
+        defaults preserve the existing long-timeout keepalive behavior.
+        """
         self._uri = f"ws://{host}:{port}"
+        self._ping_interval = ping_interval
+        self._ping_timeout = ping_timeout
         self._packer = msgpack_numpy.Packer()
         self._ws, self._server_metadata = self._wait_for_server()
 
     def get_server_metadata(self) -> Dict:
         return self._server_metadata
 
+    def _connect(self) -> websockets.sync.client.ClientConnection:
+        return websockets.sync.client.connect(
+            self._uri,
+            compression=None,
+            max_size=None,
+            ping_interval=self._ping_interval,
+            ping_timeout=self._ping_timeout,
+        )
+
     def _wait_for_server(self) -> Tuple[websockets.sync.client.ClientConnection, Dict]:
         logging.info(f"Waiting for server at {self._uri}...")
         try:
-            conn = websockets.sync.client.connect(
-                self._uri, 
-                compression=None, 
-                max_size=None,
-                ping_interval=PING_INTERVAL_SECS,
-                ping_timeout=PING_TIMEOUT_SECS,
-            )
+            conn = self._connect()
             metadata = msgpack_numpy.unpackb(conn.recv())
             return conn, metadata
         except:
             logging.info("Connection to server with ws:// failed. Trying wss:// ...")
             
         self._uri = "wss://" + self._uri.split("//")[1]
-        conn = websockets.sync.client.connect(
-            self._uri, 
-            compression=None, 
-            max_size=None,
-            ping_interval=PING_INTERVAL_SECS,
-            ping_timeout=PING_TIMEOUT_SECS,
-        )
+        conn = self._connect()
         metadata = msgpack_numpy.unpackb(conn.recv())
         return conn, metadata
 

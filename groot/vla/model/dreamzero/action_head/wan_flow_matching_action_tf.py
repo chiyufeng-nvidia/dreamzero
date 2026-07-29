@@ -1,5 +1,7 @@
 from dataclasses import dataclass, field
 import logging
+from pathlib import Path, PurePosixPath
+import stat
 import time
 from typing import TypeAlias, cast
 import os
@@ -22,16 +24,72 @@ logger = logging.getLogger(__name__)
 
 WAN_HF_REPO_ID = "Wan-AI/Wan2.1-I2V-14B-480P"
 WAN22_HF_REPO_ID = "Wan-AI/Wan2.2-TI2V-5B"
+WAN_SNAPSHOT_ENV = "DREAMZERO_WAN_SNAPSHOT"
+
+
+def _bound_wan_snapshot_root(repo_id: str) -> Path | None:
+    """Return the immutable local Wan snapshot, when the study binds one."""
+    raw = os.environ.get(WAN_SNAPSHOT_ENV)
+    if raw is None:
+        return None
+    if not raw.strip():
+        raise RuntimeError(f"{WAN_SNAPSHOT_ENV} is set but empty")
+    if repo_id != WAN_HF_REPO_ID:
+        raise RuntimeError(
+            f"{WAN_SNAPSHOT_ENV} binds {WAN_HF_REPO_ID}, but the model requested {repo_id}"
+        )
+    root = Path(raw)
+    if not root.is_absolute():
+        raise RuntimeError(f"{WAN_SNAPSHOT_ENV} must be an absolute path, got {raw!r}")
+    try:
+        metadata = root.lstat()
+    except FileNotFoundError as error:
+        raise RuntimeError(f"bound Wan snapshot is missing: {root}") from error
+    if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISDIR(metadata.st_mode):
+        raise RuntimeError(
+            f"bound Wan snapshot must be a materialized directory, not a symlink: {root}"
+        )
+    return root.resolve(strict=True)
+
+
+def _bound_wan_file(root: Path, filename: str) -> Path:
+    """Resolve one regular snapshot file without accepting links or escapes."""
+    relative = PurePosixPath(filename)
+    if relative.is_absolute() or not relative.parts or ".." in relative.parts:
+        raise RuntimeError(f"unsafe Wan snapshot filename: {filename!r}")
+    candidate = root.joinpath(*relative.parts)
+    current = root
+    for part in relative.parts:
+        current = current / part
+        try:
+            metadata = current.lstat()
+        except FileNotFoundError as error:
+            raise RuntimeError(f"bound Wan snapshot file is missing: {filename}") from error
+        if stat.S_ISLNK(metadata.st_mode):
+            raise RuntimeError(f"bound Wan snapshot path may not contain symlinks: {current}")
+    if not stat.S_ISREG(candidate.lstat().st_mode):
+        raise RuntimeError(f"bound Wan snapshot entry is not a regular file: {candidate}")
+    try:
+        candidate.resolve(strict=True).relative_to(root)
+    except ValueError as error:
+        raise RuntimeError(f"bound Wan snapshot path escapes its root: {candidate}") from error
+    return candidate
 
 
 def hf_download(filename: str, repo_id: str = WAN_HF_REPO_ID) -> str:
     """Download a file from the specified HuggingFace repo to HF cache."""
+    snapshot = _bound_wan_snapshot_root(repo_id)
+    if snapshot is not None:
+        return str(_bound_wan_file(snapshot, filename))
     path = hf_hub_download(repo_id=repo_id, filename=filename)
     return path
 
 
 def ensure_file(path: str | None, hf_filename: str, repo_id: str = WAN_HF_REPO_ID) -> str:
     """Return a valid local path: use `path` if it exists, otherwise download from HuggingFace."""
+    snapshot = _bound_wan_snapshot_root(repo_id)
+    if snapshot is not None:
+        return str(_bound_wan_file(snapshot, hf_filename))
     if path is not None and os.path.exists(path):
         return path
     return hf_download(hf_filename, repo_id)
@@ -271,7 +329,27 @@ class WANPolicyHead(ActionHead):
             dit_dir = self.model.diffusion_model_pretrained_path
             # Wan2.2 (in_dim=48) uses Wan2.2-TI2V-5B repo; Wan2.1 uses Wan2.1-I2V-14B-480P
             dit_repo_id = WAN22_HF_REPO_ID if getattr(self.model, "in_dim", 16) == 48 else WAN_HF_REPO_ID
-            if dit_dir is None or not os.path.isdir(dit_dir):
+            bound_snapshot = _bound_wan_snapshot_root(dit_repo_id)
+            if bound_snapshot is not None:
+                dit_dir = str(bound_snapshot)
+                index_path = _bound_wan_file(
+                    bound_snapshot,
+                    "diffusion_pytorch_model.safetensors.index.json",
+                )
+                with index_path.open("r") as f:
+                    index = json.load(f)
+                weight_map = index.get("weight_map")
+                if not isinstance(weight_map, dict) or not weight_map:
+                    raise RuntimeError(
+                        f"bound Wan index has an invalid weight_map: {index_path}"
+                    )
+                for shard_file in set(weight_map.values()):
+                    if not isinstance(shard_file, str):
+                        raise RuntimeError(
+                            f"bound Wan index has a non-string shard name: {index_path}"
+                        )
+                    _bound_wan_file(bound_snapshot, shard_file)
+            elif dit_dir is None or not os.path.isdir(dit_dir):
                 index_path = hf_hub_download(repo_id=dit_repo_id, filename="diffusion_pytorch_model.safetensors.index.json")
                 dit_dir = os.path.dirname(index_path)
                 with open(index_path, 'r') as f:

@@ -25,6 +25,9 @@ Usage:
 
     # Use zero images instead of real video (old behavior):
     python test_client_AR.py --host <server_host> --port 8000 --use-zero-images
+
+    # Disable protocol keepalive while an attached profiler suspends the server:
+    python test_client_AR.py --host <server_host> --port 8000 --disable-websocket-keepalive
 """
 
 import argparse
@@ -68,7 +71,7 @@ def load_all_frames(video_path: str) -> np.ndarray:
     return np.stack(frames, axis=0)
 
 
-def load_camera_frames() -> dict[str, np.ndarray]:
+def load_camera_frames(video_dir: str = VIDEO_DIR) -> dict[str, np.ndarray]:
     """Load all video frames for each camera from the debug_image/ directory.
 
     Returns:
@@ -76,7 +79,7 @@ def load_camera_frames() -> dict[str, np.ndarray]:
     """
     camera_frames: dict[str, np.ndarray] = {}
     for cam_key, fname in CAMERA_FILES.items():
-        path = os.path.join(VIDEO_DIR, fname)
+        path = os.path.join(video_dir, fname)
         camera_frames[cam_key] = load_all_frames(path)
         logging.info(f"Loaded {cam_key}: {camera_frames[cam_key].shape}")
     return camera_frames
@@ -185,6 +188,8 @@ def test_ar_droid_policy_server(
     num_chunks: int = 15,
     prompt: str = "Move the pan forward and use the brush in the middle of the plates to brush the inside of the pan",
     use_zero_images: bool = False,
+    video_dir: str = VIDEO_DIR,
+    disable_websocket_keepalive: bool = False,
 ):
     """Test the AR_droid policy server with roboarena interface.
 
@@ -192,8 +197,13 @@ def test_ar_droid_policy_server(
     debug_image/ and follows the frame schedule from debug_inference.py.
     """
     logging.info(f"Connecting to AR_droid server at {host}:{port}...")
-    
-    client = WebsocketClientPolicy(host=host, port=port)
+
+    client_kwargs = {}
+    if disable_websocket_keepalive:
+        # NCU can suspend an instrumented server thread long enough for the
+        # client's protocol-level ping timeout to fire.
+        client_kwargs = {"ping_interval": None, "ping_timeout": None}
+    client = WebsocketClientPolicy(host=host, port=port, **client_kwargs)
     
     # Validate server metadata
     metadata = client.get_server_metadata()
@@ -237,7 +247,7 @@ def test_ar_droid_policy_server(
 
     # ── Real video frame mode ─────────────────────────────────────────
     logging.info("Loading real video frames from debug_image/ directory")
-    camera_frames = load_camera_frames()
+    camera_frames = load_camera_frames(video_dir)
 
     total_frames = min(v.shape[0] for v in camera_frames.values())
     logging.info(f"Total frames available: {total_frames}")
@@ -310,6 +320,19 @@ def main():
         action="store_true",
         help="Use zero dummy images instead of real video frames (legacy mode)",
     )
+    parser.add_argument(
+        "--video-dir",
+        default=VIDEO_DIR,
+        help="Directory containing the three real-camera MP4 files",
+    )
+    parser.add_argument(
+        "--disable-websocket-keepalive",
+        action="store_true",
+        help=(
+            "Disable WebSocket ping/pong keepalive for profiler-controlled "
+            "runs (for example, NCU)"
+        ),
+    )
 
     args = parser.parse_args()
 
@@ -324,6 +347,8 @@ def main():
         num_chunks=args.num_chunks,
         prompt=args.prompt,
         use_zero_images=args.use_zero_images,
+        video_dir=args.video_dir,
+        disable_websocket_keepalive=args.disable_websocket_keepalive,
     )
 
 

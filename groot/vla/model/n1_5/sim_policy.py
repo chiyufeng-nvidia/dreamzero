@@ -25,6 +25,9 @@ from groot.vla.data.transform import ComposedModalityTransform
 # start/stop on the same chunk. PROFILE=torch writes chrome trace + key_averages + ops json;
 # PROFILE=nsys toggles cudaProfilerStart/Stop for `nsys --capture-range=cudaProfilerApi`.
 #   PROFILE=off|torch|nsys  PROFILE_WARMUP(5)  PROFILE_ACTIVE(3)  PROFILE_DIR(.)
+# PROFILE_WARMUP counts every policy inference, including any client-specific
+# initialization request.  PROFILE_RANGE_PREFIX and PROFILE_INDEX_OFFSET only
+# control the human-readable outer NVTX labels; they do not change the window.
 # ============================================================================
 import os as _os
 
@@ -36,6 +39,12 @@ class _DZProfiler:
         self.active = int(_os.getenv("PROFILE_ACTIVE", "3"))
         self.outdir = _os.getenv("PROFILE_DIR", ".")
         self.rank = int(_os.getenv("RANK", "0"))
+        self.range_prefix = _os.getenv("PROFILE_RANGE_PREFIX", "chunk")
+        self.index_offset = int(_os.getenv("PROFILE_INDEX_OFFSET", "0"))
+        if self.mode not in {"off", "torch", "nsys"}:
+            raise ValueError(f"PROFILE must be off, torch, or nsys; got {self.mode!r}")
+        if self.warmup < 0 or self.active <= 0:
+            raise ValueError("PROFILE_WARMUP must be >= 0 and PROFILE_ACTIVE must be > 0")
         self.i = -1
         self.prof = None
         self.done = False
@@ -48,8 +57,24 @@ class _DZProfiler:
                                 record_shapes=True, with_stack=False)
             self.prof.__enter__()
         elif self.mode == "nsys":
-            torch.cuda.synchronize(); torch.cuda.profiler.start()
+            # Nsight Systems treats the first profiler API call as the global
+            # process-tree capture trigger. Use one controller rank so start/
+            # stop cannot race across CFG workers.
+            if self.rank == 0:
+                torch.cuda.profiler.start()
         print(f"[profile] rank{self.rank} START mode={self.mode} at forward {self.i} -> {self.outdir}", flush=True)
+
+    @staticmethod
+    def _distributed_barrier():
+        """Align multi-rank capture boundaries before global profiler APIs."""
+        if torch.distributed.is_available() and torch.distributed.is_initialized():
+            torch.distributed.barrier()
+
+    @staticmethod
+    def _local_cuda_synchronize():
+        """Drain each rank before the shared capture-boundary barrier."""
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
 
     def _end(self):
         if self.mode == "torch" and self.prof is not None:
@@ -67,7 +92,8 @@ class _DZProfiler:
                     for e in ka]
             _json.dump(rows, open(_os.path.join(self.outdir, f"ops_rank{self.rank}.json"), "w"))
         elif self.mode == "nsys":
-            torch.cuda.synchronize(); torch.cuda.profiler.stop()
+            if self.rank == 0:
+                torch.cuda.profiler.stop()
         print(f"[profile] rank{self.rank} STOP at forward {self.i}", flush=True)
         self.done = True
 
@@ -76,9 +102,16 @@ class _DZProfiler:
             return
         self.i += 1
         if self.i == self.warmup:
+            # A distributed barrier only aligns host threads; it does not drain
+            # another rank's CUDA stream. Synchronize locally first so no warmup
+            # kernel leaks into the measured window.
+            self._local_cuda_synchronize()
+            self._distributed_barrier()
             self._begin()
+            self._distributed_barrier()
         if self.warmup <= self.i < self.warmup + self.active:
-            torch.cuda.nvtx.range_push(f"chunk{self.i}")
+            label_index = self.i - self.index_offset
+            torch.cuda.nvtx.range_push(f"{self.range_prefix}{label_index}")
 
     def after(self):
         if self.mode == "off" or self.done:
@@ -86,7 +119,12 @@ class _DZProfiler:
         if self.warmup <= self.i < self.warmup + self.active:
             torch.cuda.nvtx.range_pop()
         if self.i == self.warmup + self.active - 1:
+            # Drain all active-window kernels on every rank before the
+            # controller ends the global Nsight capture.
+            self._local_cuda_synchronize()
+            self._distributed_barrier()
             self._end()
+            self._distributed_barrier()
 
 
 _DZPROF = _DZProfiler()
@@ -326,6 +364,34 @@ class GrootSimPolicy(BaseGrootSimPolicy):
         exp_cfg_dir = model_dir / "experiment_cfg"
         train_cfg_path = exp_cfg_dir / "conf.yaml"
         train_cfg = OmegaConf.load(train_cfg_path)
+        tokenizer_snapshot_bound = tokenizer_path_override is None
+        if tokenizer_snapshot_bound:
+            tokenizer_path_override = _os.environ.get(
+                "DREAMZERO_TOKENIZER_SNAPSHOT"
+            )
+        if tokenizer_snapshot_bound and tokenizer_path_override is not None:
+            tokenizer_root = Path(tokenizer_path_override)
+            if not tokenizer_root.is_absolute():
+                raise RuntimeError(
+                    "DREAMZERO_TOKENIZER_SNAPSHOT must be an absolute path"
+                )
+            if tokenizer_root.is_symlink() or not tokenizer_root.is_dir():
+                raise RuntimeError(
+                    "DREAMZERO_TOKENIZER_SNAPSHOT must be a materialized directory, "
+                    f"not a symlink: {tokenizer_root}"
+                )
+            for tokenizer_entry in tokenizer_root.rglob("*"):
+                if tokenizer_entry.is_symlink():
+                    raise RuntimeError(
+                        "DREAMZERO_TOKENIZER_SNAPSHOT contains a symlink: "
+                        f"{tokenizer_entry}"
+                    )
+                if not (tokenizer_entry.is_file() or tokenizer_entry.is_dir()):
+                    raise RuntimeError(
+                        "DREAMZERO_TOKENIZER_SNAPSHOT contains a special entry: "
+                        f"{tokenizer_entry}"
+                    )
+            tokenizer_path_override = str(tokenizer_root)
         if tokenizer_path_override is not None:
             _update_tokenizer_path_in_config(train_cfg, tokenizer_path_override)
         self.train_cfg = train_cfg

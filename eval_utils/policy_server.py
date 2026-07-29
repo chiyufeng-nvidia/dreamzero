@@ -7,6 +7,7 @@ Adapted from https://github.com/robo-arena/roboarena/
 
 import asyncio
 import dataclasses
+import http
 import logging
 import traceback
 
@@ -31,6 +32,17 @@ class PolicyServerConfig:
     needs_session_id: bool = False
     # Which action space to use.
     action_space: str = "joint_position"  # can be in ["joint_position", "joint_velocity", "cartesian_position", "cartesian_velocity"]
+
+
+def _health_check(
+    connection: websockets.asyncio.server.ServerConnection,
+    request: websockets.asyncio.server.Request,
+) -> websockets.asyncio.server.Response | None:
+    """Expose readiness only after the policy WebSocket listener is active."""
+
+    if request.path == "/healthz":
+        return connection.respond(http.HTTPStatus.OK, "OK\n")
+    return None
 
 
 class WebsocketPolicyServer:
@@ -78,6 +90,7 @@ class WebsocketPolicyServer:
             self._port,
             compression=None,
             max_size=None,
+            process_request=_health_check,
         ) as server:
             await server.serve_forever()
 
@@ -127,4 +140,3 @@ if __name__ == "__main__":
     policy = DummyPolicy()
     server = WebsocketPolicyServer(policy, PolicyServerConfig())
     server.serve_forever()
-        
