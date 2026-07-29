@@ -1,0 +1,295 @@
+{
+  "schema_version": 1,
+  "record_kind": "dreamzero.ncu-target-contract",
+  "study_id": "dreamzero",
+  "contract_id": "dreamzero-targeted-ncu-v4",
+  "golden_config_id": "unified_v6_prompt_cache_eager_vae_20260716",
+  "scope": {
+    "kind": "targeted-single-rank-launch-strata",
+    "phase_wide": false,
+    "serving_latency_eligible": false,
+    "duration_semantics": "NCU replay duration is diagnostic and weighting-only, never serving latency"
+  },
+  "capture_policy": {
+    "capture_mode": "stratum",
+    "world_size": 1,
+    "warmup_action_chunks": 8,
+    "captured_action_chunks": 12,
+    "captured_chunk_start": 8,
+    "captured_chunk_end": 19,
+    "ncu_set": "full",
+    "graph_profiling": "node",
+    "cache_control": "all",
+    "cache_experiment": false,
+    "replay_mode": "kernel",
+    "launch_skip": 0,
+    "clock_control": "base",
+    "numeric_authority": "native-ncu-cli-per-launch-export"
+  },
+  "cache_policy": {
+    "policy_id": "exact-prompt-result-cache-v1",
+    "enabled": true,
+    "key_policy": "exact-input-ids-and-attention-mask",
+    "max_entries": 8,
+    "active_window_state": "warmed-hit-only",
+    "prompt_cache_enabled_markers": 1,
+    "pre_window_misses": 2,
+    "prompt_cache_disabled_markers": 0,
+    "active_text_encoder_kernel_launches": 0
+  },
+  "identity_policy": {
+    "required_sha256_fields": [
+      "config_sha256",
+      "study_source_sha256",
+      "dreamzero_source_sha256",
+      "source_bundle_sha256",
+      "engine_sha256",
+      "checkpoint_bundle_sha256",
+      "wan_snapshot_bundle_sha256",
+      "tokenizer_snapshot_bundle_sha256",
+      "profile_input_bundle_sha256",
+      "runtime_stack_sha256",
+      "gpu_device_signature_sha256"
+    ],
+    "optional_fields": [
+      "dreamzero_git_commit"
+    ],
+    "required_gpu_model_class": "GB200",
+    "match": "exact-across-targets"
+  },
+  "capabilities": {
+    "gpu_duration": {
+      "scope": "per-launch",
+      "requirement": "required",
+      "metric_name": "gpu__time_duration.sum",
+      "unit": "us",
+      "minimum": 0,
+      "minimum_inclusive": false,
+      "semantic_role": "weighting-only"
+    },
+    "sm_sol": {
+      "scope": "per-launch",
+      "requirement": "required",
+      "metric_name": "sm__throughput.avg.pct_of_peak_sustained_elapsed",
+      "unit": "%",
+      "minimum": 0,
+      "minimum_inclusive": true,
+      "maximum": 100,
+      "maximum_inclusive": true,
+      "semantic_role": "hardware-counter"
+    },
+    "memory_sol": {
+      "scope": "per-launch",
+      "requirement": "required",
+      "metric_name": "gpu__compute_memory_throughput.avg.pct_of_peak_sustained_elapsed",
+      "unit": "%",
+      "minimum": 0,
+      "minimum_inclusive": true,
+      "maximum": 100,
+      "maximum_inclusive": true,
+      "semantic_role": "hardware-counter"
+    },
+    "achieved_occupancy": {
+      "scope": "per-launch",
+      "requirement": "required",
+      "metric_name": "sm__warps_active.avg.pct_of_peak_sustained_active",
+      "unit": "%",
+      "minimum": 0,
+      "minimum_inclusive": true,
+      "maximum": 100,
+      "maximum_inclusive": true,
+      "semantic_role": "hardware-counter"
+    },
+    "dram_sol": {
+      "scope": "per-launch",
+      "requirement": "optional",
+      "metric_name": "dram__throughput.avg.pct_of_peak_sustained_elapsed",
+      "unit": "%",
+      "minimum": 0,
+      "minimum_inclusive": true,
+      "maximum": 100,
+      "maximum_inclusive": true,
+      "semantic_role": "hardware-counter"
+    },
+    "dram_bytes": {
+      "scope": "per-launch",
+      "requirement": "optional",
+      "metric_name": "dram__bytes.sum",
+      "unit": "byte",
+      "minimum": 0,
+      "minimum_inclusive": true,
+      "semantic_role": "hardware-counter"
+    },
+    "l2_bytes": {
+      "scope": "per-launch",
+      "requirement": "optional",
+      "metric_name": "lts__t_bytes.sum",
+      "unit": "byte",
+      "minimum": 0,
+      "minimum_inclusive": true,
+      "semantic_role": "hardware-counter"
+    },
+    "warp_stalls": {
+      "scope": "target",
+      "requirement": "optional",
+      "evidence_kind": "numeric-warp-stall-export"
+    },
+    "source_correlation": {
+      "scope": "target",
+      "requirement": "optional",
+      "evidence_kind": "source-sass-ptx-correlation"
+    }
+  },
+  "targets": [
+    {
+      "id": "denoise_repack_kv6160",
+      "module": "denoise",
+      "action_chunk": 10,
+      "phase": "blk.dit_denoise",
+      "shape": {
+        "phase": "denoise",
+        "kv": 6160
+      },
+      "kernel": {
+        "family": "kv-repack-mega-fusion",
+        "filter": "regex:^__myl_SlicReshSlicReshSlicReshReshReshReshReshReshReshReshReshReshReshReshReshReshReshReshReshEtc_0x[0-9a-f]+$"
+      },
+      "expected_launches": 2
+    },
+    {
+      "id": "denoise_repack_kv2640",
+      "module": "denoise",
+      "action_chunk": 8,
+      "phase": "blk.dit_denoise",
+      "shape": {
+        "phase": "denoise",
+        "kv": 2640
+      },
+      "kernel": {
+        "family": "kv-repack-mega-fusion",
+        "filter": "regex:^__myl_SlicReshSlicReshSlicReshReshReshReshReshReshReshReshReshReshReshReshReshReshReshReshReshEtc_0x[0-9a-f]+_com$"
+      },
+      "expected_launches": 1
+    },
+    {
+      "id": "denoise_repack_kv880",
+      "module": "denoise",
+      "action_chunk": 11,
+      "phase": "blk.dit_denoise",
+      "shape": {
+        "phase": "denoise",
+        "kv": 880
+      },
+      "kernel": {
+        "family": "kv-repack-mega-fusion",
+        "filter": "regex:^__myl_SlicReshSlicReshSlicReshReshReshReshReshReshReshReshReshReshReshReshReshReshReshReshReshEtc_0x[0-9a-f]+$"
+      },
+      "expected_launches": 2
+    },
+    {
+      "id": "denoise_mha_kv6160",
+      "module": "denoise",
+      "action_chunk": 10,
+      "phase": "blk.dit_denoise",
+      "shape": {
+        "phase": "denoise",
+        "kv": 6160
+      },
+      "kernel": {
+        "family": "gemm-mha",
+        "filter": "regex:^_gemm_mha_v2(?:_0x[0-9a-f]+)?$"
+      },
+      "expected_launches": 16
+    },
+    {
+      "id": "denoise_mha_kv2640",
+      "module": "denoise",
+      "action_chunk": 8,
+      "phase": "blk.dit_denoise",
+      "shape": {
+        "phase": "denoise",
+        "kv": 2640
+      },
+      "kernel": {
+        "family": "gemm-mha",
+        "filter": "regex:^_gemm_mha_v2(?:_0x[0-9a-f]+)?$"
+      },
+      "expected_launches": 16
+    },
+    {
+      "id": "denoise_mha_kv4400",
+      "module": "denoise",
+      "action_chunk": 9,
+      "phase": "blk.dit_denoise",
+      "shape": {
+        "phase": "denoise",
+        "kv": 4400
+      },
+      "kernel": {
+        "family": "gemm-mha",
+        "filter": "regex:^_gemm_mha_v2(?:_0x[0-9a-f]+)?$"
+      },
+      "expected_launches": 16
+    },
+    {
+      "id": "denoise_mha_kv880",
+      "module": "denoise",
+      "action_chunk": 11,
+      "phase": "blk.dit_denoise",
+      "shape": {
+        "phase": "denoise",
+        "kv": 880
+      },
+      "kernel": {
+        "family": "gemm-mha",
+        "filter": "regex:^_gemm_mha_v2(?:_0x[0-9a-f]+)?$"
+      },
+      "expected_launches": 16
+    },
+    {
+      "id": "denoise_nvfp4_kv6160",
+      "module": "denoise",
+      "action_chunk": 10,
+      "phase": "blk.dit_denoise",
+      "shape": {
+        "phase": "denoise",
+        "kv": 6160
+      },
+      "kernel": {
+        "family": "nvfp4-block-scaled-gemm",
+        "filter": "regex:^cutlass3x_sm100_.*gemm_block_scaled_ue4m3xf4_ue4m3xf4_.*_2sm_bias_f16_relu$"
+      },
+      "expected_launches": 16
+    },
+    {
+      "id": "refill_repack_kv4400",
+      "module": "refill",
+      "action_chunk": 10,
+      "phase": "blk.dit_kv_refill",
+      "shape": {
+        "phase": "refill",
+        "kv": 4400
+      },
+      "kernel": {
+        "family": "kv-repack-mega-fusion",
+        "filter": "regex:^__myl_SlicReshSlicReshSlicReshReshReshReshReshReshReshReshReshReshReshReshReshReshReshReshReshEtc_0x[0-9a-f]+$"
+      },
+      "expected_launches": 1
+    },
+    {
+      "id": "refill_copy_kv4400",
+      "module": "refill",
+      "action_chunk": 10,
+      "phase": "blk.dit_kv_refill",
+      "shape": {
+        "phase": "refill",
+        "kv": 4400
+      },
+      "kernel": {
+        "family": "direct-copy",
+        "filter": "regex:^.*unrolled_elementwise_kernel.*direct_copy_kernel_cuda.*(?:Half|BFloat16).*$"
+      },
+      "expected_launches": 5
+    }
+  ]
+}

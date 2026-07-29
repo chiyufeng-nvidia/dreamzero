@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "record_kind": "dreamzero.ncu-cache-sensitivity-contract",
+  "study_id": "dreamzero",
+  "experiment_id": "dreamzero-denoise-repack-kv6160-cache-v2",
+  "golden_config_id": "unified_v6_prompt_cache_eager_vae_20260716",
+  "target_contract": {
+    "contract_id": "dreamzero-targeted-ncu-v4",
+    "sha256": "5605037d993826e09f90f0522ed61f0ee2f0116b9728864f3a244a7775e3cadf",
+    "target_id": "denoise_repack_kv6160"
+  },
+  "scope": {
+    "kind": "targeted-single-kernel-cache-sensitivity",
+    "diagnostic_only": true,
+    "serving_representative": false,
+    "serving_latency_eligible": false,
+    "timing_authority": "nsys",
+    "ncu_duration_semantics": "Replay duration is diagnostic weighting only and is never serving latency."
+  },
+  "policies": [
+    {
+      "id": "all",
+      "cache_control": "all",
+      "replay_mode": "kernel"
+    },
+    {
+      "id": "none",
+      "cache_control": "none",
+      "replay_mode": "kernel"
+    }
+  ],
+  "comparison_policy": {
+    "aggregation": "one-policy-per-ncu-campaign",
+    "pooled_aggregate": false,
+    "numeric_authority": "native-ncu-cli-per-launch-export",
+    "missing_metric_policy": "absent, never numeric zero"
+  }
+}

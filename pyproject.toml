@@ -94,6 +94,7 @@ dev = [
 
 [project.scripts]
 dreamzero-server = "socket_test_optimized_AR:main"
+dreamzero-profile = "groot.vla.profiling.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
