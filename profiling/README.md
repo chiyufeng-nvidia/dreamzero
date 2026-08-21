@@ -8,7 +8,7 @@ scripts and model source stay on the same Git revision.
 ## Reproduce on another server
 
 ```bash
-git clone --branch codex/integrated-profiling \
+git clone --branch profiling \
   https://github.com/chiyufeng-nvidia/dreamzero.git
 cd dreamzero
 python -m pip install -e .
